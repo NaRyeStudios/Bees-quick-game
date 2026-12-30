@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<style>body{margin:0;background:#3d7a3a;overflow:hidden;touch-action:none}</style>
+<script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
+</head>
+<body>
+<script>
+// Data layer: add wax and royal jelly here later, no code changes needed.
+const PRODUCTS = {
+  honey: { name: 'Honey', price: 5, produceMs: 2000, color: 0xf5b700, unlocked: true }
+};
+const CONFIG = { speed: 200, carryMax: 8, hiveMax: 12, interactRange: 70, transferMs: 150 };
+
+class Main extends Phaser.Scene {
+  create() {
+    const W = this.scale.width, H = this.scale.height;
+    this.money = 0; this.carried = []; this.hiveStock = 0;
+    this.lastTransfer = 0; this.stick = null;
+
+    this.hive = this.add.rectangle(W * 0.3, H * 0.3, 90, 90, 0xc98a2b);
+    this.counter = this.add.rectangle(W * 0.7, H * 0.7, 110, 60, 0xb02a2a);
+    this.add.text(this.counter.x, this.counter.y, 'SELL', { fontSize: '20px', color: '#fff' }).setOrigin(0.5);
+    this.player = this.add.circle(W / 2, H / 2, 20, 0xffffff);
+
+    this.hud = this.add.text(12, 12, '', { fontSize: '22px', color: '#fff' });
+    this.hiveText = this.add.text(this.hive.x, this.hive.y - 65, '', { fontSize: '18px', color: '#fff' }).setOrigin(0.5);
+    this.stackGfx = this.add.graphics();
+
+    this.time.addEvent({
+      delay: PRODUCTS.honey.produceMs, loop: true,
+      callback: () => { if (this.hiveStock < CONFIG.hiveMax) this.hiveStock++; }
+    });
+
+    this.input.on('pointerdown', p => this.stick = { x: p.x, y: p.y });
+    this.input.on('pointerup', () => this.stick = null);
+  }
+
+  update(time, delta) {
+    const p = this.input.activePointer;
+    if (this.stick && p.isDown) {
+      const dx = p.x - this.stick.x, dy = p.y - this.stick.y;
+      const len = Math.min(Math.hypot(dx, dy), 60);
+      if (len > 8) {
+        const a = Math.atan2(dy, dx), s = CONFIG.speed * (len / 60) * delta / 1000;
+        this.player.x += Math.cos(a) * s; this.player.y += Math.sin(a) * s;
+      }
+    }
+    const near = o => Phaser.Math.Distance.Between(this.player.x, this.player.y, o.x, o.y) < CONFIG.interactRange;
+    if (time - this.lastTransfer > CONFIG.transferMs) {
+      if (near(this.hive) && this.hiveStock > 0 && this.carried.length < CONFIG.carryMax) {
+        this.hiveStock--; this.carried.push('honey'); this.lastTransfer = time;
+      } else if (near(this.counter) && this.carried.length > 0) {
+        this.money += PRODUCTS[this.carried.pop()].price; this.lastTransfer = time;
+      }
+    }
+    this.hud.setText('$' + this.money);
+    this.hiveText.setText('Honey ' + this.hiveStock + '/' + CONFIG.hiveMax);
+    this.stackGfx.clear().fillStyle(PRODUCTS.honey.color);
+    this.carried.forEach((_, i) => this.stackGfx.fillCircle(this.player.x, this.player.y - 30 - i * 9, 7));
+  }
+}
+new Phaser.Game({ type: Phaser.AUTO, scene: Main,
+  scale: { mode: Phaser.Scale.RESIZE, width: window.innerWidth, height: window.innerHeight } });
+</script>
+</body>
+</html>
