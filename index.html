@@ -45,7 +45,7 @@ class Main extends Phaser.Scene {
     const unlocked = Object.keys(PRODUCTS).filter(k => PRODUCTS[k].unlocked);
     const want = Phaser.Utils.Array.GetRandom(unlocked);
     const qty = Phaser.Math.Between(1, 3);
-    const sprite = this.add.circle(this.counter.x, this.counter.y - 60, 18, 0xff8a65);
+    const sprite = this.add.circle(this.counter.x, this.counter.y + 60, 18, 0xff8a65);
     this.customer = { want, qty, sprite };
   }
 
@@ -76,7 +76,7 @@ class Main extends Phaser.Scene {
     this.hud.setText('$' + this.money);
     this.hiveText.setText('Honey ' + this.hiveStock + '/' + CONFIG.hiveMax);
     this.orderText.setText(this.customer ? PRODUCTS[this.customer.want].name + ' x' + this.customer.qty : '');
-    if (this.customer) this.orderText.setPosition(this.customer.sprite.x, this.customer.sprite.y - 30);
+    if (this.customer) this.orderText.setPosition(this.customer.sprite.x, this.customer.sprite.y + 30);
     this.stackGfx.clear().fillStyle(PRODUCTS.honey.color);
     this.carried.forEach((_, i) => this.stackGfx.fillCircle(this.player.x, this.player.y - 30 - i * 9, 7));
   }
