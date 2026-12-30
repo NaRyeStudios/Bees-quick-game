@@ -7,34 +7,43 @@
 </head>
 <body>
 <script>
-// Data layer: every product lives here. Add new ones as new entries.
+// Data layer: every product lives here. feedCost = feed units one batch eats.
 const PRODUCTS = {
-  honey: { name: 'Honey', price: 5, produceMs: 2000, maxStock: 12, color: 0xf5b700, boxColor: 0xc98a2b,
+  honey: { name: 'Honey', price: 5, produceMs: 2500, maxStock: 12, feedCost: 1, color: 0xf5b700, boxColor: 0xc98a2b,
            unlocked: true, unlockCost: 0, pos: [0.3, 0.3] },
-  wax:   { name: 'Wax', price: 8, produceMs: 3000, maxStock: 10, color: 0xfff3c4, boxColor: 0xb8a96a,
+  wax:   { name: 'Wax', price: 8, produceMs: 3500, maxStock: 10, feedCost: 1, color: 0xfff3c4, boxColor: 0xb8a96a,
            unlocked: false, unlockCost: 1000, pos: [0.7, 0.3], padPos: [0.3, 0.55] },
-  jelly: { name: 'Royal Jelly', price: 15, produceMs: 5000, maxStock: 6, color: 0xf3e5f5, boxColor: 0x9c6fb0,
-           unlocked: false, unlockCost: 2500, pos: [0.5, 0.12], padPos: [0.7, 0.5] }
+  jelly: { name: 'Royal Jelly', price: 15, produceMs: 5000, maxStock: 6, feedCost: 2, color: 0xf3e5f5, boxColor: 0x9c6fb0,
+           unlocked: false, unlockCost: 2500, pos: [0.5, 0.12], padPos: [0.6, 0.5] }
 };
 const SHELF = { cost: 800, perProduct: 6, pos: [0.3, 0.75], serveMs: 500 };
+const FEED = { bundle: 10, bundleCost: 10, max: 30, startMoney: 10 };
+const SUPPLIER = { stayMs: 20000, returnMs: 60000, pos: [0.9, 0.5] };
 const CONFIG = { speed: 170, carryMax: 8, interactRange: 70, transferMs: 150, customerDelayMs: 3000 };
 
 class Main extends Phaser.Scene {
   create() {
     const W = this.scale.width, H = this.scale.height;
-    this.money = 0; this.carried = []; this.lastTransfer = 0; this.lastShelfServe = 0;
-    this.stick = null; this.customer = null;
+    this.money = FEED.startMoney; this.feed = 0;
+    this.carried = []; this.lastTransfer = 0; this.lastShelfServe = 0;
+    this.stick = null; this.customer = null; this.customersOn = false;
     this.stations = {}; this.pads = {};
     this.shelfUnlocked = false; this.shelfStock = {};
+    this.supplierPresent = true; this.supplierTimer = SUPPLIER.stayMs; this.wasNearSup = false;
 
     this.counter = this.add.rectangle(W * 0.7, H * 0.7, 110, 60, 0xb02a2a);
     this.add.text(this.counter.x, this.counter.y, 'SELL', { fontSize: '20px', color: '#fff' }).setOrigin(0.5);
+
+    // Feed supplier
+    this.supplier = this.add.circle(W * SUPPLIER.pos[0], H * SUPPLIER.pos[1], 24, 0x6d4c41);
+    this.supplierText = this.add.text(this.supplier.x, this.supplier.y - 55, '',
+      { fontSize: '14px', color: '#fff', align: 'center', backgroundColor: '#000' }).setOrigin(0.5);
 
     // Display shelf (hidden until bought)
     this.shelfRect = this.add.rectangle(W * SHELF.pos[0], H * SHELF.pos[1], 110, 70, 0x8d6e3f).setVisible(false);
     this.shelfText = this.add.text(this.shelfRect.x, this.shelfRect.y, '', { fontSize: '14px', color: '#fff', align: 'center' })
       .setOrigin(0.5).setVisible(false);
-    const sPad = this.add.rectangle(this.shelfRect.x, this.shelfRect.y, 110, 80, 0x2e9e4f).setStrokeStyle(4, 0xffffff);
+    const sPad = this.add.rectangle(this.shelfRect.x, this.shelfRect.y, 110, 80, 0x8a3a3a).setStrokeStyle(4, 0xffffff);
     const sLabel = this.add.text(sPad.x, sPad.y, '', { fontSize: '16px', color: '#fff', align: 'center' }).setOrigin(0.5);
     this.shelfPad = { pad: sPad, label: sLabel };
 
@@ -42,12 +51,9 @@ class Main extends Phaser.Scene {
       const d = PRODUCTS[key];
       this.shelfStock[key] = 0;
       const rect = this.add.rectangle(W * d.pos[0], H * d.pos[1], 90, 90, d.boxColor).setVisible(d.unlocked);
-      const text = this.add.text(rect.x, rect.y + 65, '', { fontSize: '16px', color: '#fff' }).setOrigin(0.5).setVisible(d.unlocked);
-      this.stations[key] = { rect, text, stock: 0 };
-      this.time.addEvent({ delay: d.produceMs, loop: true, callback: () => {
-        const s = this.stations[key];
-        if (d.unlocked && s.stock < d.maxStock) s.stock++;
-      }});
+      const text = this.add.text(rect.x, rect.y + 70, '', { fontSize: '16px', color: '#fff', align: 'center' })
+        .setOrigin(0.5).setVisible(d.unlocked);
+      this.stations[key] = { rect, text, stock: 0, working: false, progress: 0 };
       if (!d.unlocked) {
         // Product pads stay hidden until the shelf is bought.
         const pad = this.add.rectangle(W * d.padPos[0], H * d.padPos[1], 100, 100, 0x8a3a3a)
@@ -69,8 +75,8 @@ class Main extends Phaser.Scene {
   }
 
   spawnCustomer() {
-    if (this.customer) return;
-    // Customers only ask for unlocked products.
+    // No customers until the first batch has been made.
+    if (this.customer || !this.customersOn) return;
     const unlocked = Object.keys(PRODUCTS).filter(k => PRODUCTS[k].unlocked);
     const want = Phaser.Utils.Array.GetRandom(unlocked);
     const qty = Phaser.Math.Between(1, 3);
@@ -78,14 +84,13 @@ class Main extends Phaser.Scene {
     this.customer = { want, qty, sprite };
   }
 
-  // One unit sold to the current customer.
   sellOne() {
     this.money += PRODUCTS[this.customer.want].price;
     this.customer.qty--;
     if (this.customer.qty <= 0) { this.customer.sprite.destroy(); this.customer = null; }
   }
 
-  // Shared pad logic: red when too poor, green when affordable, buys on touch.
+  // Red when too poor, green when affordable, buys on touch.
   handlePad(pad, label, cost, title, nearPad, onBuy) {
     const afford = this.money >= cost;
     pad.setFillStyle(afford ? 0x2e9e4f : 0x8a3a3a);
@@ -105,6 +110,35 @@ class Main extends Phaser.Scene {
     }
 
     const near = o => Phaser.Math.Distance.Between(this.player.x, this.player.y, o.x, o.y) < CONFIG.interactRange;
+
+    // Supplier comes and goes on a timer
+    this.supplierTimer -= delta;
+    if (this.supplierTimer <= 0) {
+      this.supplierPresent = !this.supplierPresent;
+      this.supplierTimer = this.supplierPresent ? SUPPLIER.stayMs : SUPPLIER.returnMs;
+    }
+    this.supplier.setVisible(this.supplierPresent);
+    this.supplierText.setVisible(this.supplierPresent);
+    this.supplierText.setText('Feed\n$' + FEED.bundleCost + ' for ' + FEED.bundle + '\n' + Math.ceil(this.supplierTimer / 1000) + 's');
+
+    // Buy one bundle each time you walk up to him
+    const nearSup = this.supplierPresent && near(this.supplier);
+    if (nearSup && !this.wasNearSup && this.money >= FEED.bundleCost && this.feed + FEED.bundle <= FEED.max) {
+      this.money -= FEED.bundleCost; this.feed += FEED.bundle;
+    }
+    this.wasNearSup = nearSup;
+
+    // Bees: eat feed to start a batch, then work on a timer. No feed = no batch.
+    Object.keys(PRODUCTS).forEach(key => {
+      const d = PRODUCTS[key], s = this.stations[key];
+      if (!d.unlocked) return;
+      if (s.working) {
+        s.progress += delta;
+        if (s.progress >= d.produceMs) { s.working = false; s.stock++; this.customersOn = true; }
+      } else if (s.stock < d.maxStock && this.feed >= d.feedCost) {
+        this.feed -= d.feedCost; s.working = true; s.progress = 0;
+      }
+    });
 
     // Shelf unlock
     if (!this.shelfUnlocked) {
@@ -163,10 +197,12 @@ class Main extends Phaser.Scene {
     }
 
     // HUD
-    this.hud.setText('$' + this.money);
+    this.hud.setText('$' + this.money + '   Feed ' + this.feed + '/' + FEED.max);
     Object.keys(PRODUCTS).forEach(key => {
       const d = PRODUCTS[key], s = this.stations[key];
-      s.text.setText(d.name + ' ' + s.stock + '/' + d.maxStock);
+      const hungry = !s.working && s.stock < d.maxStock && this.feed < d.feedCost;
+      s.text.setText(d.name + ' ' + s.stock + '/' + d.maxStock + (hungry ? '\nHUNGRY' : ''));
+      s.rect.setAlpha(hungry ? 0.4 : 1);
     });
     if (this.shelfUnlocked) {
       const lines = Object.keys(PRODUCTS).filter(k => PRODUCTS[k].unlocked)
