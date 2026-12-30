@@ -7,17 +7,17 @@
 </head>
 <body>
 <script>
-// Data layer: add wax and royal jelly here later, no code changes needed.
+// Data layer: add wax and royal jelly here later.
 const PRODUCTS = {
   honey: { name: 'Honey', price: 5, produceMs: 2000, color: 0xf5b700, unlocked: true }
 };
-const CONFIG = { speed: 170, carryMax: 8, hiveMax: 12, interactRange: 70, transferMs: 150 };
+const CONFIG = { speed: 170, carryMax: 8, hiveMax: 12, interactRange: 70, transferMs: 150, customerDelayMs: 3000 };
 
 class Main extends Phaser.Scene {
   create() {
     const W = this.scale.width, H = this.scale.height;
     this.money = 0; this.carried = []; this.hiveStock = 0;
-    this.lastTransfer = 0; this.stick = null;
+    this.lastTransfer = 0; this.stick = null; this.customer = null;
 
     this.hive = this.add.rectangle(W * 0.3, H * 0.3, 90, 90, 0xc98a2b);
     this.counter = this.add.rectangle(W * 0.7, H * 0.7, 110, 60, 0xb02a2a);
@@ -27,14 +27,26 @@ class Main extends Phaser.Scene {
     this.hud = this.add.text(12, 12, '', { fontSize: '22px', color: '#fff' });
     this.hiveText = this.add.text(this.hive.x, this.hive.y - 65, '', { fontSize: '18px', color: '#fff' }).setOrigin(0.5);
     this.stackGfx = this.add.graphics();
+    this.orderText = this.add.text(0, 0, '', { fontSize: '18px', color: '#fff', backgroundColor: '#000' }).setOrigin(0.5);
 
     this.time.addEvent({
       delay: PRODUCTS.honey.produceMs, loop: true,
       callback: () => { if (this.hiveStock < CONFIG.hiveMax) this.hiveStock++; }
     });
+    this.time.addEvent({ delay: CONFIG.customerDelayMs, loop: true, callback: () => this.spawnCustomer() });
 
     this.input.on('pointerdown', p => this.stick = { x: p.x, y: p.y });
     this.input.on('pointerup', () => this.stick = null);
+  }
+
+  spawnCustomer() {
+    if (this.customer) return;
+    // Customers only ask for unlocked products.
+    const unlocked = Object.keys(PRODUCTS).filter(k => PRODUCTS[k].unlocked);
+    const want = Phaser.Utils.Array.GetRandom(unlocked);
+    const qty = Phaser.Math.Between(1, 3);
+    const sprite = this.add.circle(this.counter.x, this.counter.y - 60, 18, 0xff8a65);
+    this.customer = { want, qty, sprite };
   }
 
   update(time, delta) {
@@ -47,20 +59,29 @@ class Main extends Phaser.Scene {
         this.player.x += Math.cos(a) * s; this.player.y += Math.sin(a) * s;
       }
     }
+
     const near = o => Phaser.Math.Distance.Between(this.player.x, this.player.y, o.x, o.y) < CONFIG.interactRange;
     if (time - this.lastTransfer > CONFIG.transferMs) {
       if (near(this.hive) && this.hiveStock > 0 && this.carried.length < CONFIG.carryMax) {
         this.hiveStock--; this.carried.push('honey'); this.lastTransfer = time;
-      } else if (near(this.counter) && this.carried.length > 0) {
-        this.money += PRODUCTS[this.carried.pop()].price; this.lastTransfer = time;
+      } else if (near(this.counter) && this.customer && this.carried.includes(this.customer.want)) {
+        this.carried.splice(this.carried.lastIndexOf(this.customer.want), 1);
+        this.money += PRODUCTS[this.customer.want].price;
+        this.customer.qty--;
+        this.lastTransfer = time;
+        if (this.customer.qty <= 0) { this.customer.sprite.destroy(); this.customer = null; }
       }
     }
+
     this.hud.setText('$' + this.money);
     this.hiveText.setText('Honey ' + this.hiveStock + '/' + CONFIG.hiveMax);
+    this.orderText.setText(this.customer ? PRODUCTS[this.customer.want].name + ' x' + this.customer.qty : '');
+    if (this.customer) this.orderText.setPosition(this.customer.sprite.x, this.customer.sprite.y - 30);
     this.stackGfx.clear().fillStyle(PRODUCTS.honey.color);
     this.carried.forEach((_, i) => this.stackGfx.fillCircle(this.player.x, this.player.y - 30 - i * 9, 7));
   }
 }
+
 new Phaser.Game({ type: Phaser.AUTO, scene: Main, backgroundColor: '#3d7a3a',
   scale: { mode: Phaser.Scale.RESIZE, width: window.innerWidth, height: window.innerHeight } });
 </script>
