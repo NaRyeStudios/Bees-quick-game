@@ -61,7 +61,7 @@ class Main extends Phaser.Scene {
     this.carried.forEach((_, i) => this.stackGfx.fillCircle(this.player.x, this.player.y - 30 - i * 9, 7));
   }
 }
-new Phaser.Game({ type: Phaser.AUTO, scene: Main,
+new Phaser.Game({ type: Phaser.AUTO, scene: Main, backgroundColor: '#3d7a3a',
   scale: { mode: Phaser.Scale.RESIZE, width: window.innerWidth, height: window.innerHeight } });
 </script>
 </body>
