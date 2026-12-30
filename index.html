@@ -12,24 +12,35 @@ const PRODUCTS = {
   honey: { name: 'Honey', price: 5, produceMs: 2000, maxStock: 12, color: 0xf5b700, boxColor: 0xc98a2b,
            unlocked: true, unlockCost: 0, pos: [0.3, 0.3] },
   wax:   { name: 'Wax', price: 8, produceMs: 3000, maxStock: 10, color: 0xfff3c4, boxColor: 0xb8a96a,
-           unlocked: false, unlockCost: 40, pos: [0.7, 0.3], padPos: [0.3, 0.55] },
+           unlocked: false, unlockCost: 1000, pos: [0.7, 0.3], padPos: [0.3, 0.55] },
   jelly: { name: 'Royal Jelly', price: 15, produceMs: 5000, maxStock: 6, color: 0xf3e5f5, boxColor: 0x9c6fb0,
-           unlocked: false, unlockCost: 120, pos: [0.5, 0.12], padPos: [0.7, 0.5] }
+           unlocked: false, unlockCost: 2500, pos: [0.5, 0.12], padPos: [0.7, 0.5] }
 };
+const SHELF = { cost: 800, perProduct: 6, pos: [0.3, 0.75], serveMs: 500 };
 const CONFIG = { speed: 170, carryMax: 8, interactRange: 70, transferMs: 150, customerDelayMs: 3000 };
 
 class Main extends Phaser.Scene {
   create() {
     const W = this.scale.width, H = this.scale.height;
-    this.money = 0; this.carried = []; this.lastTransfer = 0;
+    this.money = 0; this.carried = []; this.lastTransfer = 0; this.lastShelfServe = 0;
     this.stick = null; this.customer = null;
     this.stations = {}; this.pads = {};
+    this.shelfUnlocked = false; this.shelfStock = {};
 
     this.counter = this.add.rectangle(W * 0.7, H * 0.7, 110, 60, 0xb02a2a);
     this.add.text(this.counter.x, this.counter.y, 'SELL', { fontSize: '20px', color: '#fff' }).setOrigin(0.5);
 
+    // Display shelf (hidden until bought)
+    this.shelfRect = this.add.rectangle(W * SHELF.pos[0], H * SHELF.pos[1], 110, 70, 0x8d6e3f).setVisible(false);
+    this.shelfText = this.add.text(this.shelfRect.x, this.shelfRect.y, '', { fontSize: '14px', color: '#fff', align: 'center' })
+      .setOrigin(0.5).setVisible(false);
+    const sPad = this.add.rectangle(this.shelfRect.x, this.shelfRect.y, 110, 80, 0x2e9e4f).setStrokeStyle(4, 0xffffff);
+    const sLabel = this.add.text(sPad.x, sPad.y, '', { fontSize: '16px', color: '#fff', align: 'center' }).setOrigin(0.5);
+    this.shelfPad = { pad: sPad, label: sLabel };
+
     Object.keys(PRODUCTS).forEach(key => {
       const d = PRODUCTS[key];
+      this.shelfStock[key] = 0;
       const rect = this.add.rectangle(W * d.pos[0], H * d.pos[1], 90, 90, d.boxColor).setVisible(d.unlocked);
       const text = this.add.text(rect.x, rect.y + 65, '', { fontSize: '16px', color: '#fff' }).setOrigin(0.5).setVisible(d.unlocked);
       this.stations[key] = { rect, text, stock: 0 };
@@ -38,9 +49,11 @@ class Main extends Phaser.Scene {
         if (d.unlocked && s.stock < d.maxStock) s.stock++;
       }});
       if (!d.unlocked) {
-        const pad = this.add.rectangle(W * d.padPos[0], H * d.padPos[1], 100, 100, 0x2e9e4f).setStrokeStyle(4, 0xffffff);
-        const label = this.add.text(pad.x, pad.y, 'Unlock\n' + d.name + '\n$' + d.unlockCost,
-          { fontSize: '16px', color: '#fff', align: 'center' }).setOrigin(0.5);
+        // Product pads stay hidden until the shelf is bought.
+        const pad = this.add.rectangle(W * d.padPos[0], H * d.padPos[1], 100, 100, 0x8a3a3a)
+          .setStrokeStyle(4, 0xffffff).setVisible(false);
+        const label = this.add.text(pad.x, pad.y, '', { fontSize: '16px', color: '#fff', align: 'center' })
+          .setOrigin(0.5).setVisible(false);
         this.pads[key] = { pad, label };
       }
     });
@@ -65,6 +78,21 @@ class Main extends Phaser.Scene {
     this.customer = { want, qty, sprite };
   }
 
+  // One unit sold to the current customer.
+  sellOne() {
+    this.money += PRODUCTS[this.customer.want].price;
+    this.customer.qty--;
+    if (this.customer.qty <= 0) { this.customer.sprite.destroy(); this.customer = null; }
+  }
+
+  // Shared pad logic: red when too poor, green when affordable, buys on touch.
+  handlePad(pad, label, cost, title, nearPad, onBuy) {
+    const afford = this.money >= cost;
+    pad.setFillStyle(afford ? 0x2e9e4f : 0x8a3a3a);
+    label.setText(nearPad && !afford ? 'Need $' + (cost - this.money) + '\nmore' : 'Unlock\n' + title + '\n$' + cost);
+    if (nearPad && afford) { this.money -= cost; pad.destroy(); label.destroy(); onBuy(); }
+  }
+
   update(time, delta) {
     const p = this.input.activePointer;
     if (this.stick && p.isDown) {
@@ -78,43 +106,73 @@ class Main extends Phaser.Scene {
 
     const near = o => Phaser.Math.Distance.Between(this.player.x, this.player.y, o.x, o.y) < CONFIG.interactRange;
 
-    // Unlock pads
-    Object.keys(this.pads).forEach(key => {
-      const d = PRODUCTS[key], pd = this.pads[key];
-      if (!d.unlocked && near(pd.pad) && this.money >= d.unlockCost) {
-        this.money -= d.unlockCost;
-        d.unlocked = true;
-        this.stations[key].rect.setVisible(true);
-        this.stations[key].text.setVisible(true);
-        pd.pad.destroy(); pd.label.destroy();
-        delete this.pads[key];
-      }
-    });
+    // Shelf unlock
+    if (!this.shelfUnlocked) {
+      const sp = this.shelfPad;
+      this.handlePad(sp.pad, sp.label, SHELF.cost, 'Shelf', near(sp.pad), () => {
+        this.shelfUnlocked = true;
+        this.shelfRect.setVisible(true); this.shelfText.setVisible(true);
+        Object.keys(this.pads).forEach(k => {
+          if (this.pads[k]) { this.pads[k].pad.setVisible(true); this.pads[k].label.setVisible(true); }
+        });
+      });
+    }
+
+    // Product unlocks (only after the shelf exists)
+    if (this.shelfUnlocked) {
+      Object.keys(this.pads).forEach(key => {
+        const d = PRODUCTS[key], pd = this.pads[key];
+        if (!pd) return;
+        this.handlePad(pd.pad, pd.label, d.unlockCost, d.name, near(pd.pad), () => {
+          d.unlocked = true;
+          this.stations[key].rect.setVisible(true);
+          this.stations[key].text.setVisible(true);
+          delete this.pads[key];
+        });
+      });
+    }
 
     if (time - this.lastTransfer > CONFIG.transferMs) {
       let done = false;
-      // Pick up from any unlocked station
+      // 1) Pick up from any unlocked station
       for (const key of Object.keys(PRODUCTS)) {
         const s = this.stations[key];
         if (PRODUCTS[key].unlocked && near(s.rect) && s.stock > 0 && this.carried.length < CONFIG.carryMax) {
-          s.stock--; this.carried.push(key); this.lastTransfer = time; done = true; break;
+          s.stock--; this.carried.push(key); done = true; break;
         }
       }
-      // Serve customer
+      // 2) Hand-serve the customer at the counter
       if (!done && near(this.counter) && this.customer && this.carried.includes(this.customer.want)) {
         this.carried.splice(this.carried.lastIndexOf(this.customer.want), 1);
-        this.money += PRODUCTS[this.customer.want].price;
-        this.customer.qty--;
-        this.lastTransfer = time;
-        if (this.customer.qty <= 0) { this.customer.sprite.destroy(); this.customer = null; }
+        this.sellOne(); done = true;
       }
+      // 3) Stock the shelf with anything it has room for
+      if (!done && this.shelfUnlocked && near(this.shelfRect)) {
+        const i = this.carried.findIndex(k => this.shelfStock[k] < SHELF.perProduct);
+        if (i >= 0) { this.shelfStock[this.carried[i]]++; this.carried.splice(i, 1); done = true; }
+      }
+      if (done) this.lastTransfer = time;
     }
 
+    // Customers grab from the shelf on their own
+    if (this.shelfUnlocked && this.customer && time - this.lastShelfServe > SHELF.serveMs
+        && this.shelfStock[this.customer.want] > 0) {
+      this.shelfStock[this.customer.want]--;
+      this.sellOne();
+      this.lastShelfServe = time;
+    }
+
+    // HUD
     this.hud.setText('$' + this.money);
     Object.keys(PRODUCTS).forEach(key => {
       const d = PRODUCTS[key], s = this.stations[key];
       s.text.setText(d.name + ' ' + s.stock + '/' + d.maxStock);
     });
+    if (this.shelfUnlocked) {
+      const lines = Object.keys(PRODUCTS).filter(k => PRODUCTS[k].unlocked)
+        .map(k => PRODUCTS[k].name + ' ' + this.shelfStock[k] + '/' + SHELF.perProduct);
+      this.shelfText.setText(lines.join('\n'));
+    }
     this.orderText.setText(this.customer ? PRODUCTS[this.customer.want].name + ' x' + this.customer.qty : '');
     if (this.customer) this.orderText.setPosition(this.customer.sprite.x, this.customer.sprite.y + 30);
 
