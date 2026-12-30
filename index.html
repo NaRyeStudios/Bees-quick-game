@@ -7,34 +7,50 @@
 </head>
 <body>
 <script>
-// Data layer: add wax and royal jelly here later.
+// Data layer: every product lives here. Add new ones as new entries.
 const PRODUCTS = {
-  honey: { name: 'Honey', price: 5, produceMs: 2000, color: 0xf5b700, unlocked: true }
+  honey: { name: 'Honey', price: 5, produceMs: 2000, maxStock: 12, color: 0xf5b700, boxColor: 0xc98a2b,
+           unlocked: true, unlockCost: 0, pos: [0.3, 0.3] },
+  wax:   { name: 'Wax', price: 8, produceMs: 3000, maxStock: 10, color: 0xfff3c4, boxColor: 0xb8a96a,
+           unlocked: false, unlockCost: 40, pos: [0.7, 0.3], padPos: [0.3, 0.55] },
+  jelly: { name: 'Royal Jelly', price: 15, produceMs: 5000, maxStock: 6, color: 0xf3e5f5, boxColor: 0x9c6fb0,
+           unlocked: false, unlockCost: 120, pos: [0.5, 0.12], padPos: [0.7, 0.5] }
 };
-const CONFIG = { speed: 150, carryMax: 8, hiveMax: 12, interactRange: 70, transferMs: 150, customerDelayMs: 3000 };
+const CONFIG = { speed: 170, carryMax: 8, interactRange: 70, transferMs: 150, customerDelayMs: 3000 };
 
 class Main extends Phaser.Scene {
   create() {
     const W = this.scale.width, H = this.scale.height;
-    this.money = 0; this.carried = []; this.hiveStock = 0;
-    this.lastTransfer = 0; this.stick = null; this.customer = null;
+    this.money = 0; this.carried = []; this.lastTransfer = 0;
+    this.stick = null; this.customer = null;
+    this.stations = {}; this.pads = {};
 
-    this.hive = this.add.rectangle(W * 0.3, H * 0.3, 90, 90, 0xc98a2b);
     this.counter = this.add.rectangle(W * 0.7, H * 0.7, 110, 60, 0xb02a2a);
     this.add.text(this.counter.x, this.counter.y, 'SELL', { fontSize: '20px', color: '#fff' }).setOrigin(0.5);
-    this.player = this.add.circle(W / 2, H / 2, 20, 0xffffff);
 
+    Object.keys(PRODUCTS).forEach(key => {
+      const d = PRODUCTS[key];
+      const rect = this.add.rectangle(W * d.pos[0], H * d.pos[1], 90, 90, d.boxColor).setVisible(d.unlocked);
+      const text = this.add.text(rect.x, rect.y + 65, '', { fontSize: '16px', color: '#fff' }).setOrigin(0.5).setVisible(d.unlocked);
+      this.stations[key] = { rect, text, stock: 0 };
+      this.time.addEvent({ delay: d.produceMs, loop: true, callback: () => {
+        const s = this.stations[key];
+        if (d.unlocked && s.stock < d.maxStock) s.stock++;
+      }});
+      if (!d.unlocked) {
+        const pad = this.add.rectangle(W * d.padPos[0], H * d.padPos[1], 100, 100, 0x2e9e4f).setStrokeStyle(4, 0xffffff);
+        const label = this.add.text(pad.x, pad.y, 'Unlock\n' + d.name + '\n$' + d.unlockCost,
+          { fontSize: '16px', color: '#fff', align: 'center' }).setOrigin(0.5);
+        this.pads[key] = { pad, label };
+      }
+    });
+
+    this.player = this.add.circle(W / 2, H / 2, 20, 0xffffff);
     this.hud = this.add.text(12, 12, '', { fontSize: '22px', color: '#fff' });
-    this.hiveText = this.add.text(this.hive.x, this.hive.y - 65, '', { fontSize: '18px', color: '#fff' }).setOrigin(0.5);
     this.stackGfx = this.add.graphics();
     this.orderText = this.add.text(0, 0, '', { fontSize: '18px', color: '#fff', backgroundColor: '#000' }).setOrigin(0.5);
 
-    this.time.addEvent({
-      delay: PRODUCTS.honey.produceMs, loop: true,
-      callback: () => { if (this.hiveStock < CONFIG.hiveMax) this.hiveStock++; }
-    });
     this.time.addEvent({ delay: CONFIG.customerDelayMs, loop: true, callback: () => this.spawnCustomer() });
-
     this.input.on('pointerdown', p => this.stick = { x: p.x, y: p.y });
     this.input.on('pointerup', () => this.stick = null);
   }
@@ -61,10 +77,31 @@ class Main extends Phaser.Scene {
     }
 
     const near = o => Phaser.Math.Distance.Between(this.player.x, this.player.y, o.x, o.y) < CONFIG.interactRange;
+
+    // Unlock pads
+    Object.keys(this.pads).forEach(key => {
+      const d = PRODUCTS[key], pd = this.pads[key];
+      if (!d.unlocked && near(pd.pad) && this.money >= d.unlockCost) {
+        this.money -= d.unlockCost;
+        d.unlocked = true;
+        this.stations[key].rect.setVisible(true);
+        this.stations[key].text.setVisible(true);
+        pd.pad.destroy(); pd.label.destroy();
+        delete this.pads[key];
+      }
+    });
+
     if (time - this.lastTransfer > CONFIG.transferMs) {
-      if (near(this.hive) && this.hiveStock > 0 && this.carried.length < CONFIG.carryMax) {
-        this.hiveStock--; this.carried.push('honey'); this.lastTransfer = time;
-      } else if (near(this.counter) && this.customer && this.carried.includes(this.customer.want)) {
+      let done = false;
+      // Pick up from any unlocked station
+      for (const key of Object.keys(PRODUCTS)) {
+        const s = this.stations[key];
+        if (PRODUCTS[key].unlocked && near(s.rect) && s.stock > 0 && this.carried.length < CONFIG.carryMax) {
+          s.stock--; this.carried.push(key); this.lastTransfer = time; done = true; break;
+        }
+      }
+      // Serve customer
+      if (!done && near(this.counter) && this.customer && this.carried.includes(this.customer.want)) {
         this.carried.splice(this.carried.lastIndexOf(this.customer.want), 1);
         this.money += PRODUCTS[this.customer.want].price;
         this.customer.qty--;
@@ -74,11 +111,18 @@ class Main extends Phaser.Scene {
     }
 
     this.hud.setText('$' + this.money);
-    this.hiveText.setText('Honey ' + this.hiveStock + '/' + CONFIG.hiveMax);
+    Object.keys(PRODUCTS).forEach(key => {
+      const d = PRODUCTS[key], s = this.stations[key];
+      s.text.setText(d.name + ' ' + s.stock + '/' + d.maxStock);
+    });
     this.orderText.setText(this.customer ? PRODUCTS[this.customer.want].name + ' x' + this.customer.qty : '');
     if (this.customer) this.orderText.setPosition(this.customer.sprite.x, this.customer.sprite.y + 30);
-    this.stackGfx.clear().fillStyle(PRODUCTS.honey.color);
-    this.carried.forEach((_, i) => this.stackGfx.fillCircle(this.player.x, this.player.y - 30 - i * 9, 7));
+
+    this.stackGfx.clear();
+    this.carried.forEach((key, i) => {
+      this.stackGfx.fillStyle(PRODUCTS[key].color);
+      this.stackGfx.fillCircle(this.player.x, this.player.y - 30 - i * 9, 7);
+    });
   }
 }
 
