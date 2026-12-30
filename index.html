@@ -11,15 +11,23 @@
 const PRODUCTS = {
   honey: { name: 'Honey', price: 5, produceMs: 2500, maxStock: 12, feedCost: 1, color: 0xf5b700, boxColor: 0xc98a2b,
            unlocked: true, unlockCost: 0, pos: [0.3, 0.3] },
-  wax:   { name: 'Wax', price: 8, produceMs: 3500, maxStock: 10, feedCost: 1, color: 0xfff3c4, boxColor: 0xb8a96a,
-           unlocked: false, unlockCost: 1000, pos: [0.7, 0.3], padPos: [0.3, 0.55] },
-  jelly: { name: 'Royal Jelly', price: 15, produceMs: 5000, maxStock: 6, feedCost: 2, color: 0xf3e5f5, boxColor: 0x9c6fb0,
-           unlocked: false, unlockCost: 2500, pos: [0.5, 0.12], padPos: [0.6, 0.5] }
+  wax:   { name: 'Wax', price: 8, produceMs: 3500, maxStock: 12, feedCost: 1, color: 0xfff3c4, boxColor: 0xb8a96a,
+           unlocked: false, unlockCost: 300, pos: [0.7, 0.3], padPos: [0.3, 0.55] },
+  jelly: { name: 'Royal Jelly', price: 15, produceMs: 5000, maxStock: 12, feedCost: 2, color: 0xf3e5f5, boxColor: 0x9c6fb0,
+           unlocked: false, unlockCost: 500, pos: [0.5, 0.12], padPos: [0.6, 0.5] }
 };
-const SHELF = { cost: 150, perProduct: 10, pos: [0.3, 0.75], serveMs: 500 };
+const SHELF = { cost: 75, perProduct: 10, pos: [0.3, 0.75], serveMs: 500 };
 const FEED = { bundle: 50, bundleCost: 10, max: 150, startMoney: 20 };
 const SUPPLIER = { stayMs: 20000, returnMs: 60000, pos: [0.9, 0.5] };
-const CONFIG = { speed: 170, carryMax: 10, interactRange: 70, transferMs: 150, customerDelayMs: 3000 };
+const CONFIG = { speed: 170, carryMax: 15, interactRange: 70, transferMs: 150, customerDelayMs: 3000 };
+const SAVE_KEY = 'beesSave1';
+const WORKER = { cost: 200, speed: 90, carryMax: 5, pos: [0.12, 0.42] };
+// Each level costs more. step = what one level adds.
+const UPGRADES = {
+  carry: { name: 'Carry +3', baseCost: 100, step: 3, max: 5, x: 0.18 },
+  bees:  { name: 'Fast Bees', baseCost: 200, step: 0.1, max: 5, x: 0.5 },
+  shelf: { name: 'Shelf +5', baseCost: 300, step: 5, max: 5, x: 0.82 }
+};
 
 class Main extends Phaser.Scene {
   create() {
@@ -72,6 +80,125 @@ class Main extends Phaser.Scene {
     this.time.addEvent({ delay: CONFIG.customerDelayMs, loop: true, callback: () => this.spawnCustomer() });
     this.input.on('pointerdown', p => this.stick = { x: p.x, y: p.y });
     this.input.on('pointerup', () => this.stick = null);
+
+    // Worker pad
+    this.worker = null;
+    const wp = this.add.rectangle(W * WORKER.pos[0], H * WORKER.pos[1], 80, 70, 0x8a3a3a).setStrokeStyle(3, 0xffffff);
+    const wl = this.add.text(wp.x, wp.y, '', { fontSize: '13px', color: '#fff', align: 'center' }).setOrigin(0.5);
+    wp.setVisible(false); wl.setVisible(false);
+    this.workerPad = { pad: wp, label: wl };
+
+    // Upgrade pads along the bottom
+    this.levels = {}; this.upPads = {};
+    Object.keys(UPGRADES).forEach(key => {
+      this.levels[key] = 0;
+      const pad = this.add.rectangle(W * UPGRADES[key].x, H * 0.92, 100, 55, 0x8a3a3a).setStrokeStyle(2, 0xffffff);
+      const label = this.add.text(pad.x, pad.y, '', { fontSize: '13px', color: '#fff', align: 'center' }).setOrigin(0.5);
+      this.upPads[key] = { pad, label, wasNear: false };
+    });
+
+    // Reset: tap twice so you can't wipe your game by accident
+    this.wiping = false; let armed = false;
+    const reset = this.add.text(W - 12, 44, 'RESET', { fontSize: '14px', color: '#fff', backgroundColor: '#555' })
+      .setOrigin(1, 0).setPadding(6).setInteractive();
+    reset.on('pointerdown', () => {
+      if (!armed) {
+        armed = true; reset.setText('TAP AGAIN');
+        this.time.delayedCall(2500, () => { armed = false; reset.setText('RESET'); });
+        return;
+      }
+      this.wiping = true;
+      try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
+      location.reload();
+    });
+
+    this.load_();
+    this.time.addEvent({ delay: 2000, loop: true, callback: () => this.save_() });
+    const onHide = () => this.save_();
+    window.addEventListener('pagehide', onHide);
+    document.addEventListener('visibilitychange', onHide);
+  }
+
+  carryMax() { return CONFIG.carryMax + this.levels.carry * UPGRADES.carry.step; }
+  shelfCap() { return SHELF.perProduct + this.levels.shelf * UPGRADES.shelf.step; }
+  produceMs(key) { return PRODUCTS[key].produceMs * (1 - this.levels.bees * UPGRADES.bees.step); }
+
+  save_() {
+    if (this.wiping) return;
+    const stock = {}, unlocked = {};
+    Object.keys(PRODUCTS).forEach(k => {
+      // A batch in progress counts as done, so its feed isn't lost.
+      stock[k] = this.stations[k].stock + (this.stations[k].working ? 1 : 0);
+      unlocked[k] = PRODUCTS[k].unlocked;
+    });
+    const data = { money: this.money, feed: this.feed, carried: this.carried, stock, unlocked,
+      shelfUnlocked: this.shelfUnlocked, shelfStock: this.shelfStock, levels: this.levels,
+      hasWorker: !!this.worker, workerLoad: this.worker ? this.worker.load : [], customersOn: this.customersOn };
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify(data)); } catch (e) {}
+  }
+
+  load_() {
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (e) {}
+    if (!d) return;
+    this.money = d.money; this.feed = d.feed; this.carried = d.carried;
+    this.customersOn = d.customersOn;
+    Object.assign(this.shelfStock, d.shelfStock);
+    Object.assign(this.levels, d.levels);
+    Object.keys(PRODUCTS).forEach(k => {
+      this.stations[k].stock = d.stock[k] || 0;
+      if (d.unlocked[k] && !PRODUCTS[k].unlocked) {
+        this.openProduct(k);
+        this.pads[k].pad.destroy(); this.pads[k].label.destroy(); delete this.pads[k];
+      }
+    });
+    if (d.shelfUnlocked) { this.shelfPad.pad.destroy(); this.shelfPad.label.destroy(); this.openShelf(); }
+    if (d.hasWorker) {
+      this.workerPad.pad.destroy(); this.workerPad.label.destroy();
+      this.hireWorker(); this.worker.load = d.workerLoad;
+    }
+  }
+
+  openShelf() {
+    this.shelfUnlocked = true;
+    this.shelfRect.setVisible(true); this.shelfText.setVisible(true);
+    this.workerPad.pad.setVisible(true); this.workerPad.label.setVisible(true);
+    Object.values(this.pads).forEach(p => { p.pad.setVisible(true); p.label.setVisible(true); });
+  }
+
+  openProduct(key) {
+    PRODUCTS[key].unlocked = true;
+    this.stations[key].rect.setVisible(true);
+    this.stations[key].text.setVisible(true);
+  }
+
+  hireWorker() {
+    const sprite = this.add.circle(this.shelfRect.x, this.shelfRect.y - 60, 15, 0x42a5f5);
+    this.worker = { sprite, load: [], wait: 0 };
+  }
+
+  // Worker: fill up at the hive the shelf needs most, then drop it on the shelf.
+  runWorker(delta) {
+    const w = this.worker, cap = this.shelfCap();
+    const room = k => cap - this.shelfStock[k] - w.load.filter(x => x === k).length;
+    const wanted = Object.keys(PRODUCTS)
+      .filter(k => PRODUCTS[k].unlocked && this.stations[k].stock > 0 && room(k) > 0)
+      .sort((a, b) => room(b) - room(a))[0];
+    const delivering = w.load.some(k => this.shelfStock[k] < cap) && (w.load.length >= WORKER.carryMax || !wanted);
+    const target = delivering ? this.shelfRect : wanted ? this.stations[wanted].rect : null;
+    w.wait -= delta;
+    if (!target) return;
+    const dx = target.x - w.sprite.x, dy = target.y - w.sprite.y, dist = Math.hypot(dx, dy);
+    if (dist > 20) {
+      const step = Math.min(dist, WORKER.speed * delta / 1000);
+      w.sprite.x += dx / dist * step; w.sprite.y += dy / dist * step;
+    } else if (w.wait <= 0) {
+      if (delivering) {
+        const i = w.load.findIndex(k => this.shelfStock[k] < cap);
+        this.shelfStock[w.load[i]]++; w.load.splice(i, 1);
+      } else { this.stations[wanted].stock--; w.load.push(wanted); }
+      w.wait = CONFIG.transferMs;
+    }
   }
 
   spawnCustomer() {
@@ -134,7 +261,7 @@ class Main extends Phaser.Scene {
       if (!d.unlocked) return;
       if (s.working) {
         s.progress += delta;
-        if (s.progress >= d.produceMs) { s.working = false; s.stock++; this.customersOn = true; }
+        if (s.progress >= this.produceMs(key)) { s.working = false; s.stock++; this.customersOn = true; }
       } else if (s.stock < d.maxStock && this.feed >= d.feedCost) {
         this.feed -= d.feedCost; s.working = true; s.progress = 0;
       }
@@ -144,11 +271,7 @@ class Main extends Phaser.Scene {
     if (!this.shelfUnlocked) {
       const sp = this.shelfPad;
       this.handlePad(sp.pad, sp.label, SHELF.cost, 'Shelf', near(sp.pad), () => {
-        this.shelfUnlocked = true;
-        this.shelfRect.setVisible(true); this.shelfText.setVisible(true);
-        Object.keys(this.pads).forEach(k => {
-          if (this.pads[k]) { this.pads[k].pad.setVisible(true); this.pads[k].label.setVisible(true); }
-        });
+        this.openShelf();
       });
     }
 
@@ -158,9 +281,7 @@ class Main extends Phaser.Scene {
         const d = PRODUCTS[key], pd = this.pads[key];
         if (!pd) return;
         this.handlePad(pd.pad, pd.label, d.unlockCost, d.name, near(pd.pad), () => {
-          d.unlocked = true;
-          this.stations[key].rect.setVisible(true);
-          this.stations[key].text.setVisible(true);
+          this.openProduct(key);
           delete this.pads[key];
         });
       });
@@ -171,7 +292,7 @@ class Main extends Phaser.Scene {
       // 1) Pick up from any unlocked station
       for (const key of Object.keys(PRODUCTS)) {
         const s = this.stations[key];
-        if (PRODUCTS[key].unlocked && near(s.rect) && s.stock > 0 && this.carried.length < CONFIG.carryMax) {
+        if (PRODUCTS[key].unlocked && near(s.rect) && s.stock > 0 && this.carried.length < this.carryMax()) {
           s.stock--; this.carried.push(key); done = true; break;
         }
       }
@@ -182,7 +303,7 @@ class Main extends Phaser.Scene {
       }
       // 3) Stock the shelf with anything it has room for
       if (!done && this.shelfUnlocked && near(this.shelfRect)) {
-        const i = this.carried.findIndex(k => this.shelfStock[k] < SHELF.perProduct);
+        const i = this.carried.findIndex(k => this.shelfStock[k] < this.shelfCap());
         if (i >= 0) { this.shelfStock[this.carried[i]]++; this.carried.splice(i, 1); done = true; }
       }
       if (done) this.lastTransfer = time;
@@ -196,6 +317,32 @@ class Main extends Phaser.Scene {
       this.lastShelfServe = time;
     }
 
+    // Safety net: broke, out of feed, nothing to sell = a free handful, so a save can't get stuck
+    const nothing = this.carried.length === 0 && (!this.worker || this.worker.load.length === 0) &&
+      Object.keys(PRODUCTS).every(k => this.stations[k].stock === 0 && !this.stations[k].working && this.shelfStock[k] === 0);
+    if (nothing && this.feed === 0 && this.money < FEED.bundleCost) this.feed = 10;
+
+    if (this.shelfUnlocked) {
+      // Worker
+      if (!this.worker) {
+        const wp = this.workerPad;
+        if (wp.pad.active) this.handlePad(wp.pad, wp.label, WORKER.cost, 'Worker', near(wp.pad), () => this.hireWorker());
+      } else this.runWorker(delta);
+    }
+
+    // Upgrades: one level each time you step on the pad
+    Object.keys(UPGRADES).forEach(key => {
+      const u = UPGRADES[key], up = this.upPads[key], lvl = this.levels[key];
+      const cost = u.baseCost * (lvl + 1), maxed = lvl >= u.max, isNear = near(up.pad);
+      if (this.shelfUnlocked && isNear && !up.wasNear && !maxed && this.money >= cost) {
+        this.money -= cost; this.levels[key]++;
+      }
+      up.wasNear = isNear;
+      up.pad.setVisible(this.shelfUnlocked).setFillStyle(!maxed && this.money >= cost ? 0x2e9e4f : 0x8a3a3a);
+      up.label.setVisible(this.shelfUnlocked)
+        .setText(u.name + '\n' + (maxed ? 'MAX' : '$' + cost + '  Lv ' + lvl));
+    });
+
     // HUD
     this.hud.setText('$' + this.money + '   Feed ' + this.feed + '/' + FEED.max);
     Object.keys(PRODUCTS).forEach(key => {
@@ -206,7 +353,7 @@ class Main extends Phaser.Scene {
     });
     if (this.shelfUnlocked) {
       const lines = Object.keys(PRODUCTS).filter(k => PRODUCTS[k].unlocked)
-        .map(k => PRODUCTS[k].name + ' ' + this.shelfStock[k] + '/' + SHELF.perProduct);
+        .map(k => PRODUCTS[k].name + ' ' + this.shelfStock[k] + '/' + this.shelfCap());
       this.shelfText.setText(lines.join('\n'));
     }
     this.orderText.setText(this.customer ? PRODUCTS[this.customer.want].name + ' x' + this.customer.qty : '');
@@ -216,6 +363,10 @@ class Main extends Phaser.Scene {
     this.carried.forEach((key, i) => {
       this.stackGfx.fillStyle(PRODUCTS[key].color);
       this.stackGfx.fillCircle(this.player.x, this.player.y - 30 - i * 9, 7);
+    });
+    if (this.worker) this.worker.load.forEach((key, i) => {
+      this.stackGfx.fillStyle(PRODUCTS[key].color);
+      this.stackGfx.fillCircle(this.worker.sprite.x, this.worker.sprite.y - 24 - i * 9, 6);
     });
   }
 }
